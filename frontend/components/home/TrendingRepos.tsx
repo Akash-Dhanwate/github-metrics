@@ -1,5 +1,7 @@
 "use client"
 
+import Image from "next/image"
+
 import { useEffect, useState } from "react"
 import { GitFork, Flame, Star } from "lucide-react"
 import { apiGet } from "@/lib/api"
@@ -7,6 +9,7 @@ import type { Repository } from "@/lib/types"
 
 export default function TrendingRepos() {
   const [repos, setRepos] = useState<Repository[]>([])
+  const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -18,7 +21,7 @@ export default function TrendingRepos() {
         if (!cancelled) setRepos(data.repositories || [])
       } catch (err) {
         console.error(err)
-        if (!cancelled) setRepos([])
+        if (!cancelled) { setRepos([]); setError(err instanceof Error ? err.message : "Repositories unavailable") }
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -34,7 +37,7 @@ export default function TrendingRepos() {
     <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
       <div className="mb-4 flex items-center gap-2">
         <Flame className="h-5 w-5 text-[#f78166]" />
-        <h2 className="text-lg font-semibold text-[#e6edf3]">Trending Repositories</h2>
+        <h2 className="text-lg font-semibold text-[#e6edf3]">Popular new repositories</h2>
       </div>
 
       {loading ? (
@@ -54,7 +57,7 @@ export default function TrendingRepos() {
               className="block rounded-lg border border-[#30363d] bg-[#0d1117] p-4 transition hover:border-[#58a6ff] hover:bg-[#161b22]"
             >
               <div className="flex items-start gap-3">
-                {repo.avatar && <img src={repo.avatar} alt={repo.owner} className="h-9 w-9 rounded-full border border-[#30363d] object-cover" />}
+                {repo.avatar && <Image unoptimized width={36} height={36} src={repo.avatar} alt={repo.owner || repo.name} className="h-9 w-9 rounded-full border border-[#30363d] object-cover" />}
                 <div className="min-w-0 flex-1">
                   <h3 className="truncate font-semibold text-[#58a6ff]">
                     {repo.owner}/{repo.name}
@@ -82,7 +85,7 @@ export default function TrendingRepos() {
           ))}
         </div>
       ) : (
-        <p className="text-sm text-[#8b949e]">Trending repositories are unavailable right now.</p>
+        <p className="text-sm text-[#8b949e]">{error || "No repositories match: created in the last 30 days with over 1,000 stars."}</p>
       )}
     </section>
   )

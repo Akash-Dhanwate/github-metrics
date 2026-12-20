@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { ExternalLink, GitPullRequest, HardDrive, Scale, Star, type LucideIcon } from "lucide-react"
 import { apiGet } from "@/lib/api"
 import type { Repository } from "@/lib/types"
@@ -15,24 +15,27 @@ export default function RepoInsights({ username, repositories = [] }: RepoInsigh
   const [insights, setInsights] = useState<Repository | null>(null)
   const [loading, setLoading] = useState(false)
 
-  const handleSelectRepo = async (repoName: string) => {
-    setSelectedRepo(repoName)
-    setLoading(true)
-    setInsights(null)
+  const [error, setError] = useState<string | null>(null)
 
-    try {
-      const data = await apiGet<Repository>(`/repo/${username}/${repoName}`, 5 * 60_000)
-      setInsights(data)
-    } catch (err) {
-      console.error(err)
-      const fallback = repositories.find((repo) => repo.name === repoName)
-      setInsights(fallback || null)
-    } finally {
-      setLoading(false)
+  useEffect(() => {
+    if (!selectedRepo) return
+    let active = true
+    async function load() {
+      setLoading(true)
+      setError(null)
+      setInsights(null)
+      try {
+        const data = await apiGet<Repository>(`/repo/${encodeURIComponent(username)}/${encodeURIComponent(selectedRepo)}`, 5 * 60_000)
+        if (active) setInsights(data)
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : "Repository details unavailable")
+      } finally { if (active) setLoading(false) }
     }
-  }
+    load()
+    return () => { active = false }
+  }, [username, selectedRepo])
 
-  const current = insights || repositories.find((repo) => repo.name === selectedRepo)
+  const current = insights
 
   if (repositories.length === 0) {
     return (
@@ -53,7 +56,7 @@ export default function RepoInsights({ username, repositories = [] }: RepoInsigh
             {repositories.slice(0, 6).map((repo) => (
               <button
                 key={repo.name}
-                onClick={() => handleSelectRepo(repo.name)}
+                onClick={() => setSelectedRepo(repo.name)}
                 className={`whitespace-nowrap rounded-md border px-3 py-2 text-left text-sm transition lg:w-full lg:whitespace-normal ${
                   selectedRepo === repo.name
                     ? "border-[#58a6ff] bg-[#1f6feb]/15 text-[#e6edf3]"
@@ -87,15 +90,15 @@ export default function RepoInsights({ username, repositories = [] }: RepoInsigh
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <Metric icon={Star} label="Stars" value={current.stars ?? 0} />
                 <Metric icon={GitPullRequest} label="Forks" value={current.forks ?? 0} />
-                <Metric icon={HardDrive} label="Size" value={current.size ? `${(current.size / 1024).toFixed(1)} MB` : "N/A"} />
-                <Metric icon={Scale} label="License" value={current.license || "None"} />
+                <Metric icon={HardDrive} label="Size" value={current.size !== undefined ? `${(current.size / 1024).toFixed(1)} MB` : "N/A"} />
+                <Metric icon={Scale} label="License" value={current.license ?? "No license reported"} />
               </div>
               <p className="mt-4 text-sm text-[#8b949e]">
                 Language: <span className="font-medium text-[#e6edf3]">{current.language || "Not specified"}</span>
               </p>
             </div>
           ) : (
-            <p className="text-sm text-[#8b949e]">Choose a repository to inspect.</p>
+            <p className="text-sm text-[#8b949e]">{error || "Choose a repository to inspect."}</p>
           )}
         </div>
       </div>

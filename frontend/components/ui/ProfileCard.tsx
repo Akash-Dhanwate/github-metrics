@@ -1,8 +1,9 @@
+import Image from "next/image"
 import { ExternalLink, GitFork, Users } from "lucide-react"
 
 interface ProfileCardProps {
   avatar: string
-  name?: string
+  name?: string | null
   username: string
   followers: number
   following: number
@@ -14,7 +15,7 @@ export default function ProfileCard(props: ProfileCardProps) {
   return (
     <div className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
       <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-        <img src={props.avatar} alt={props.name || props.username} className="h-24 w-24 rounded-full border border-[#30363d] object-cover" />
+        <Image unoptimized width={96} height={96} src={props.avatar} alt={props.name || props.username} className="h-24 w-24 rounded-full border border-[#30363d] object-cover" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-2xl font-semibold text-[#e6edf3]">{props.name || props.username}</h2>
           <p className="text-[#8b949e]">@{props.username}</p>

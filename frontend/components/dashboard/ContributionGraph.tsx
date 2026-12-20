@@ -2,11 +2,9 @@
 
 import { Activity, CalendarDays } from "lucide-react"
 import StatsCard from "@/components/ui/StatsCard"
-import type { ContributionWeek, ContributionsResponse } from "@/lib/types"
+import type { ContributionDay, ContributionWeek, ContributionsResponse } from "@/lib/types"
 
-export default function ContributionGraph({ data, loading }: { data: ContributionsResponse | null; loading: boolean }) {
-  const year = new Date().getFullYear()
-
+export default function ContributionGraph({ data, loading, error }: { data: ContributionsResponse | null; loading: boolean; error?: string | null }) {
   if (loading) {
     return (
       <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
@@ -22,13 +20,13 @@ export default function ContributionGraph({ data, loading }: { data: Contributio
     )
   }
 
-  const contributionData = data?.contributions?.data?.user?.contributionsCollection?.contributionCalendar
+  const contributionData = data?.calendar
 
   if (!contributionData) {
     return (
       <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
         <h2 className="font-semibold text-[#e6edf3]">Contribution Activity</h2>
-        <p className="mt-2 text-sm text-[#8b949e]">No contribution data found.</p>
+        <p className="mt-2 text-sm text-[#8b949e]">{error || "No contribution data available."}</p>
       </section>
     )
   }
@@ -40,12 +38,12 @@ export default function ContributionGraph({ data, loading }: { data: Contributio
       <div className="flex flex-col gap-5">
         <div>
           <h2 className="text-lg font-semibold text-[#e6edf3]">Contribution Activity</h2>
-          <p className="mt-1 text-sm text-[#8b949e]">GitHub contribution calendar for the current year.</p>
+          <p className="mt-1 text-sm text-[#8b949e]">{data?.period_start} to {data?.period_end} · GitHub-reported contributions, not just commits.</p>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
           <StatsCard title="Total contributions" value={contributionData.totalContributions} icon={Activity} />
-          <StatsCard title="Year" value={year} icon={CalendarDays} />
+          <StatsCard title="Period" value={`${data?.period_start} – ${data?.period_end}`} icon={CalendarDays} />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs text-[#8b949e]">
@@ -70,7 +68,8 @@ export default function ContributionGraph({ data, loading }: { data: Contributio
 
             {contributionData.weeks.map((week: ContributionWeek, index: number) => (
               <div key={index} className="flex flex-col gap-1">
-                {week.contributionDays.map((day) => {
+                {Array.from({ length: 7 }, (_, weekday) => week.contributionDays.find(day => new Date(`${day.date}T00:00:00Z`).getUTCDay() === weekday)).map((day: ContributionDay | undefined, weekday) => {
+                  if (!day) return <div key={`empty-${weekday}`} aria-hidden="true" className="h-3.5 w-3.5" />
                   const count = day.contributionCount
                   let color = "bg-[#21262d]"
                   if (count > 0) color = "bg-[#0e4429]"
@@ -81,6 +80,9 @@ export default function ContributionGraph({ data, loading }: { data: Contributio
                   return (
                     <div
                       key={day.date}
+                      role="img"
+                      tabIndex={0}
+                      aria-label={`${count} contributions on ${day.date}`}
                       title={`${count} contributions on ${day.date}`}
                       className={`h-3.5 w-3.5 rounded-sm ${color} transition hover:ring-2 hover:ring-[#58a6ff]`}
                     />

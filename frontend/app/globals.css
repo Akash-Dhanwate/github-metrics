@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 
 html.dark {
   color-scheme: dark;
@@ -80,4 +79,15 @@ input {
   body {
     @apply bg-background text-foreground;
   }
+}
+
+@media print {
+  @page { margin: 15mm; }
+  html, body, main, section, aside, div { background: white !important; color: black !important; }
+  header, nav, button, input, .print\:hidden { display: none !important; }
+  aside { position: static !important; }
+  section { break-inside: avoid; box-shadow: none !important; }
+  p, h1, h2, h3, span, strong, a, li { color: black !important; }
+  main { display: block !important; max-width: none !important; padding: 0 !important; }
+  .overflow-x-auto { overflow: visible !important; }
 }

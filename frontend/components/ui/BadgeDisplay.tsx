@@ -15,11 +15,13 @@ export default function BadgesDisplay({ username }: BadgesDisplayProps) {
         let cancelled = false
 
         async function fetchBadges() {
+            setLoading(true)
             try {
                 const result = await apiGet<{ badges?: Badge[] }>(`/github/${username}/contributions`, 5 * 60_000)
                 if (!cancelled) setBadges(result.badges || [])
             } catch (err) {
                 console.error(err)
+                if (!cancelled) setBadges([])
             } finally {
                 if (!cancelled) setLoading(false)
             }
@@ -35,7 +37,7 @@ export default function BadgesDisplay({ username }: BadgesDisplayProps) {
 
     return (
         <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-            <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-4">🏅 Achievements</h2>
+            <h2 className="text-lg font-bold text-gray-900 dark:text-white mb-4">🏅 Custom profile badges</h2>
             
             {badges.length === 0 ? (
                 <p className="text-gray-600 dark:text-gray-400">Keep coding to earn badges!</p>

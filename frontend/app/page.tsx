@@ -15,7 +15,7 @@ const featureRows = [
   {
     icon: ShieldCheck,
     title: "Contribution signal",
-    description: "Activity heatmap, total contributions, and achievement badges when the API returns them.",
+    description: "Activity heatmap, total contributions, and custom badges derived from public metrics.",
   },
   {
     icon: GitCompare,
@@ -55,10 +55,10 @@ export default function HomePage() {
             <div className="flex flex-col justify-center">
               <div className="mb-5 inline-flex w-fit items-center gap-2 rounded-full border border-[#30363d] bg-[#161b22] px-3 py-1 text-xs text-[#8b949e]">
                 <Sparkles className="h-3.5 w-3.5 text-[#3fb950]" />
-                GitHub-style analytics workspace
+                Public GitHub analytics
               </div>
               <h1 className="max-w-3xl text-4xl font-semibold tracking-normal text-white sm:text-5xl lg:text-6xl">
-                Inspect any developer profile like a repository maintainer.
+                Explore the data behind public GitHub projects.
               </h1>
               <p className="mt-5 max-w-2xl text-base leading-7 text-[#8b949e] sm:text-lg">
                 Search a username to review profile stats, contribution activity, top repositories, language usage, achievements, and exportable summaries.
@@ -74,7 +74,7 @@ export default function HomePage() {
                   Compare users
                   <ArrowRight className="h-4 w-4" />
                 </Link>
-                <span className="text-[#8b949e]">Try `torvalds`, `gaearon`, or `vercel`.</span>
+                <span className="text-[#8b949e]">Try torvalds, gaearon, or octocat.</span>
               </div>
             </div>
 
@@ -84,7 +84,7 @@ export default function HomePage() {
                   <Search className="h-4 w-4 text-[#3fb950]" />
                   Profile output
                 </div>
-                <div className="text-xs text-[#8b949e]">Live API</div>
+                <div className="text-xs text-[#8b949e]">GitHub API</div>
               </div>
               <div className="space-y-4">
                 {featureRows.map((item) => (

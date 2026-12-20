@@ -3,3 +3,10 @@
 __pycache__/
 node_modules/
 .DS_Store
+
+.env.*
+!.env.example
+.venv/
+.pytest_cache/
+*.sqlite
+reports/

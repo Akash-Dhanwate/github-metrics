@@ -1,463 +1,401 @@
+"""GitHub transport and public-profile metrics. No transient failures are cached."""
+
+import logging
 import os
-import requests
-from collections import OrderedDict
-from datetime import date, timedelta
-from dotenv import load_dotenv
+import re
+from collections import Counter, OrderedDict
+from datetime import datetime, timedelta, timezone
+from functools import wraps
 from threading import Lock
 from time import monotonic
 
-# Load environment variables
+import requests
+from app.schemas.github import ContributionCalendar
+from dotenv import load_dotenv
+from pydantic import ValidationError
+
 load_dotenv()
-
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
-
-if not GITHUB_TOKEN:
-    raise ValueError("GITHUB_TOKEN not found in .env file")
-
-# Create reusable session
-session = requests.Session()
-
-session.headers.update({
-    "Authorization": f"Bearer {GITHUB_TOKEN}",
-    "Accept": "application/vnd.github+json"
-})
-
-REQUEST_TIMEOUT_SECONDS = 10
-MAX_CACHE_ITEMS = 256
-DEFAULT_CACHE_TTL_SECONDS = 300
-TRENDING_CACHE_TTL_SECONDS = 1800
-CONTRIBUTIONS_CACHE_TTL_SECONDS = 900
-MAX_REPO_PAGES = 3
-
+logger = logging.getLogger(__name__)
+USERNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
+MAX_REPO_PAGES = 100  # Safety ceiling; never silently report truncated totals.
 _cache = OrderedDict()
 _cache_lock = Lock()
+_flights = [Lock() for _ in range(64)]
 
 
-def _cache_get(key):
-    now = monotonic()
-    with _cache_lock:
-        entry = _cache.get(key)
-        if not entry:
-            return None
-
-        expires_at, value = entry
-        if expires_at <= now:
-            _cache.pop(key, None)
-            return None
-
-        _cache.move_to_end(key)
-        return value
+class GitHubError(Exception):
+    def __init__(self, status_code, message, retry_after=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.retry_after = retry_after
 
 
-def _cache_set(key, value, ttl=DEFAULT_CACHE_TTL_SECONDS):
-    with _cache_lock:
-        _cache[key] = (monotonic() + ttl, value)
-        _cache.move_to_end(key)
+def validate_username(value):
+    value = value.strip()
+    if not USERNAME.fullmatch(value) or "--" in value:
+        raise GitHubError(
+            422, "Enter a valid GitHub username (1–39 letters, digits or single hyphens)."
+        )
+    return value.lower()
 
-        while len(_cache) > MAX_CACHE_ITEMS:
-            _cache.popitem(last=False)
+
+def cached(ttl=300):
+    """Bounded TTL cache with striped locks to coalesce concurrent cache misses."""
+
+    def decorate(fn):
+        @wraps(fn)
+        def wrapped(*args):
+            key = (fn.__name__, *args)
+            with _flights[hash(key) % len(_flights)]:
+                with _cache_lock:
+                    entry = _cache.get(key)
+                    if entry and entry[0] > monotonic():
+                        _cache.move_to_end(key)
+                        return entry[1]
+                value = fn(*args)
+                with _cache_lock:
+                    _cache[key] = (monotonic() + ttl, value)
+                    _cache.move_to_end(key)
+                    while len(_cache) > 256:
+                        _cache.popitem(last=False)
+                return value
+
+        return wrapped
+
+    return decorate
 
 
-def _github_get_json(url, *, params=None):
-    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
-    print_rate_limit(response)
-    # these is newly added 
-    print(f"DEBUG STATUS: {response.status_code} | BODY: {response.text[:300]}")
-
+def _request(path, *, params=None, payload=None):
+    token = os.getenv("GITHUB_TOKEN")
+    if payload is not None and not token:
+        raise GitHubError(503, "Contribution data requires a server-side GitHub token.")
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        response = requests.request(
+            "POST" if payload is not None else "GET",
+            f"https://api.github.com/{path}",
+            params=params,
+            json=payload,
+            headers=headers,
+            timeout=(3.05, 15),
+        )
+    except requests.Timeout as exc:
+        raise GitHubError(504, "GitHub took too long to respond. Please retry.") from exc
+    except requests.RequestException as exc:
+        raise GitHubError(502, "GitHub is temporarily unreachable.") from exc
+    logger.info("github_request status=%s resource=%s", response.status_code, path.split("/")[0])
     if response.status_code == 404:
-        return {"error": "User not found"}
-
-    if response.status_code == 403:
-        return {
-            "error": "Rate limit exceeded",
-            "remaining": response.headers.get("X-RateLimit-Remaining"),
-            "reset": response.headers.get("X-RateLimit-Reset")
-        }
-
+        raise GitHubError(404, "GitHub user or repository not found.")
+    if response.status_code == 429 or (
+        response.status_code == 403
+        and (
+            response.headers.get("X-RateLimit-Remaining") == "0"
+            or response.headers.get("Retry-After")
+            or "rate limit" in response.text.lower()
+        )
+    ):
+        raise GitHubError(
+            429,
+            "GitHub request quota reached. Please retry later.",
+            response.headers.get("Retry-After", "60"),
+        )
+    if response.status_code in (401, 403):
+        raise GitHubError(503, "The server GitHub credentials are invalid or lack permission.")
     if response.status_code != 200:
-        return {"error": f"GitHub API Error: {response.status_code}"}
-
-    return response.json()
-
-
-def print_rate_limit(response):
-    remaining = response.headers.get("X-RateLimit-Remaining")
-    limit = response.headers.get("X-RateLimit-Limit")
-
-    print(f"Rate Limit Remaining: {remaining}")
-    print(f"Rate Limit Limit: {limit}")
+        raise GitHubError(502, "GitHub returned an unexpected response.")
+    try:
+        return response.json()
+    except ValueError as exc:
+        raise GitHubError(502, "GitHub returned invalid JSON.") from exc
 
 
-def get_user(username: str):
-    username = username.strip()
-    cache_key = ("user", username.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    data = _github_get_json(f"https://api.github.com/users/{username}")
-    _cache_set(cache_key, data)
+@cached()
+def _user(username):
+    data = _request(f"users/{username}")
+    if (
+        not isinstance(data, dict)
+        or any(not isinstance(data.get(k), str) for k in ("login", "avatar_url", "html_url"))
+        or any(
+            type(data.get(k)) is not int or data[k] < 0
+            for k in ("followers", "following", "public_repos")
+        )
+    ):
+        raise GitHubError(502, "GitHub returned an incomplete profile.")
     return data
 
 
-def _get_user_repositories_page(username: str, page: int):
-    cache_key = ("repos-page", username.lower(), page)
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    data = _github_get_json(
-        f"https://api.github.com/users/{username}/repos",
-        params={
-            "per_page": 100,
-            "page": page,
-            "sort": "updated",
-            "direction": "desc"
-        }
-    )
-    _cache_set(cache_key, data)
-    return data
+def get_user(username):
+    return _user(validate_username(username))
 
 
-def get_user_repositories(username: str):
-    username = username.strip()
-    cache_key = ("repos", username.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    repos = []
+@cached()
+def _repositories(username):
+    repos = {}
     for page in range(1, MAX_REPO_PAGES + 1):
-        page_data = _get_user_repositories_page(username, page)
-        if isinstance(page_data, dict) and "error" in page_data:
-            return page_data
+        data = _request(
+            f"users/{username}/repos",
+            params={
+                "per_page": 100,
+                "page": page,
+                "sort": "full_name",
+                "direction": "asc",
+                "type": "owner",
+            },
+        )
+        if not isinstance(data, list) or any(
+            not isinstance(r, dict) or type(r.get("id")) is not int for r in data
+        ):
+            raise GitHubError(502, "GitHub returned invalid repository data.")
+        for repo in data:
+            _validate_repo(repo)
+        repos.update((repo["id"], repo) for repo in data)
+        if len(data) < 100:
+            return list(repos.values())
+    raise GitHubError(
+        503, "This profile exceeds the collection limit; complete totals are unavailable."
+    )
 
-        if not page_data:
-            break
 
-        repos.extend(page_data)
+def get_user_repositories(username):
+    return _repositories(validate_username(username))
 
-        if len(page_data) < 100:
-            break
-
-    _cache_set(cache_key, repos)
-    return repos
-
-
-# Analytics Helper Functions
 
 def calculate_total_stars(repos):
-    return sum(repo["stargazers_count"] for repo in repos)
+    return sum(r.get("stargazers_count", 0) for r in repos)
 
 
 def calculate_total_forks(repos):
-    return sum(repo["forks_count"] for repo in repos)
+    return sum(r.get("forks_count", 0) for r in repos)
 
 
 def calculate_language_frequency(repos):
-    language_count = {}
-
-    for repo in repos:
-        language = repo.get("language")
-
-        if not language:
-            continue
-
-        language_count[language] = (
-            language_count.get(language, 0) + 1
+    return dict(
+        sorted(
+            Counter(r["language"] for r in repos if r.get("language")).items(),
+            key=lambda p: (-p[1], p[0]),
         )
-
-    return language_count
+    )
 
 
 def get_top_repos(repos, limit=5):
     return sorted(
         repos,
-        key=lambda repo: repo["stargazers_count"],
-        reverse=True
+        key=lambda r: (-r.get("stargazers_count", 0), -r.get("forks_count", 0), r["name"].lower()),
     )[:limit]
 
 
-def get_user_analytics(username: str):
-    username = username.strip()
-    cache_key = ("analytics", username.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
+def _validate_repo(repo):
+    if (
+        not isinstance(repo, dict)
+        or any(not isinstance(repo.get(k), str) for k in ("name", "html_url"))
+        or any(
+            type(repo.get(k)) is not int or repo[k] < 0 for k in ("stargazers_count", "forks_count")
+        )
+        or any(
+            repo.get(k) is not None and not isinstance(repo[k], str)
+            for k in ("language", "description")
+        )
+    ):
+        raise GitHubError(502, "GitHub returned incomplete repository metadata.")
 
+
+def _repo_summary(repo):
+    _validate_repo(repo)
+    return {
+        "name": repo["name"],
+        "description": repo.get("description"),
+        "language": repo.get("language"),
+        "stars": repo.get("stargazers_count", 0),
+        "forks": repo.get("forks_count", 0),
+        "url": repo["html_url"],
+        "open_issues": repo.get("open_issues_count", 0),
+    }
+
+
+def get_user_analytics(username):
     user = get_user(username)
-
-    if "error" in user:
-        return user
-
     repos = get_user_repositories(username)
-
-    if isinstance(repos, dict) and "error" in repos:
-        return repos
-
-    top_repos = get_top_repos(repos)
-
-    analytics = {
+    original = [r for r in repos if not r.get("fork")]
+    languages = calculate_language_frequency(original)
+    return {
         "username": user["login"],
-        "name": user["name"],
-        "bio": user["bio"],
-        "company": user["company"],
-        "location": user["location"],
-        "followers": user["followers"],
-        "following": user["following"],
+        "name": user.get("name"),
+        "bio": user.get("bio"),
+        "company": user.get("company"),
+        "location": user.get("location"),
+        "blog": user.get("blog"),
+        "followers": user.get("followers", 0),
+        "following": user.get("following", 0),
         "public_repos": user["public_repos"],
         "avatar_url": user["avatar_url"],
         "profile_url": user["html_url"],
-        "created_at": user["created_at"],
+        "created_at": user.get("created_at"),
         "total_stars": calculate_total_stars(repos),
         "total_forks": calculate_total_forks(repos),
-        "languages": calculate_language_frequency(repos),
-        "top_repositories": [
-            {
-                "name": repo["name"],
-                "description": repo["description"],
-                "language": repo["language"],
-                "stars": repo["stargazers_count"],
-                "forks": repo["forks_count"],
-                "watchers": repo["watchers_count"],
-                "open_issues": repo["open_issues_count"],
-                "url": repo["html_url"]
-            }
-            for repo in top_repos
-        ]
+        "languages": languages,
+        "top_language": next(iter(languages), None),
+        "top_repositories": [_repo_summary(r) for r in get_top_repos(repos)],
+        "repositories_analyzed": len(repos),
+        "original_repositories": len(original),
+        "forked_repositories": len(repos) - len(original),
+        "archived_repositories": sum(bool(r.get("archived")) for r in repos),
+        "unclassified_repositories": sum(not r.get("language") for r in original),
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "metric_notes": [
+            "Totals cover public owned repositories, including forks and archived repositories.",
+            "Languages count primary languages of non-fork repositories; they do not measure code volume or proficiency.",
+            "Open issue counts include pull requests. Data may be cached for up to five minutes.",
+            "GitHub pagination is not an atomic snapshot; concurrent account changes can affect results.",
+        ],
     }
 
-    _cache_set(cache_key, analytics)
-    return analytics
 
-def get_user_contribution_data(username: str):
-    """Get user's contribution data from GitHub GraphQL"""
-    username = username.strip()
-    cache_key = ("contributions", username.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    query = """
-    query($login: String!) {
-      user(login: $login) {
-        contributionsCollection {
-          contributionCalendar {
-            totalContributions
-            weeks {
-              contributionDays {
-                contributionCount
-                date
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-    
-    headers = {
-        "Authorization": f"Bearer {GITHUB_TOKEN}",
-        "Content-Type": "application/json"
-    }
-    
-    response = session.post(
-        "https://api.github.com/graphql",
-        json={"query": query, "variables": {"login": username}},
-        headers=headers,
-        timeout=REQUEST_TIMEOUT_SECONDS
+@cached(900)
+def _contributions(username, year):
+    now = datetime.now(timezone.utc)
+    start = datetime(year, 1, 1, tzinfo=timezone.utc)
+    end = min(datetime(year, 12, 31, 23, 59, 59, tzinfo=timezone.utc), now)
+    query = """query($login: String!, $from: DateTime!, $to: DateTime!) {
+      user(login: $login) { contributionsCollection(from: $from, to: $to) {
+        contributionCalendar { totalContributions weeks { contributionDays { contributionCount date } } }
+      } }
+    }"""
+    result = _request(
+        "graphql",
+        payload={
+            "query": query,
+            "variables": {
+                "login": username,
+                "from": start.isoformat(),
+                "to": end.isoformat(),
+            },
+        },
     )
-    
-    if response.status_code == 200:
-        data = response.json()
-        _cache_set(cache_key, data, CONTRIBUTIONS_CACHE_TTL_SECONDS)
-        return data
-    return None
+    if isinstance(result, dict) and any(
+        e.get("type") == "RATE_LIMITED" for e in (result.get("errors") or []) if isinstance(e, dict)
+    ):
+        raise GitHubError(429, "GitHub contribution quota reached. Please retry later.", "60")
+    if not isinstance(result, dict) or result.get("errors"):
+        raise GitHubError(502, "GitHub could not provide contribution data. Please retry later.")
+    try:
+        calendar = result["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+        calendar = ContributionCalendar.model_validate(calendar).model_dump(mode="json")
+    except (KeyError, TypeError, ValidationError) as exc:
+        raise GitHubError(502, "GitHub returned incomplete contribution data.") from exc
+    return {
+        "calendar": calendar,
+        "period_start": start.date().isoformat(),
+        "period_end": end.date().isoformat(),
+    }
 
+
+def get_user_contribution_data(username, year=None):
+    year = year or datetime.now(timezone.utc).year
+    if year < 2008 or year > datetime.now(timezone.utc).year:
+        raise GitHubError(422, "Choose a year between 2008 and the current year.")
+    return _contributions(validate_username(username), year)
+
+
+@cached(1800)
 def get_trending_repositories():
-    """Get trending repositories from GitHub search"""
-    cache_key = ("trending", "repositories")
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
-
-    url = "https://api.github.com/search/repositories"
-    since = (date.today() - timedelta(days=30)).isoformat()
-    
-    # Search for repos with most stars created in last 30 days
-    params = {
-        "q": f"stars:>1000 created:>{since}",
-        "sort": "stars",
-        "order": "desc",
-        "per_page": 10
-    }
-    
-    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
-    
-    if response.status_code == 200:
-        repos = response.json().get("items", [])
-        result = [
-            {
-                "name": repo["name"],
-                "owner": repo["owner"]["login"],
-                "description": repo["description"],
-                "stars": repo["stargazers_count"],
-                "forks": repo["forks_count"],
-                "language": repo["language"],
-                "url": repo["html_url"],
-                "avatar": repo["owner"]["avatar_url"]
-            }
-            for repo in repos
-        ]
-        _cache_set(cache_key, result, TRENDING_CACHE_TTL_SECONDS)
-        return result
-    return []
+    since = (datetime.now(timezone.utc).date() - timedelta(days=30)).isoformat()
+    result = _request(
+        "search/repositories",
+        params={
+            "q": f"stars:>1000 created:>{since}",
+            "sort": "stars",
+            "order": "desc",
+            "per_page": 10,
+        },
+    )
+    if (
+        not isinstance(result, dict)
+        or not isinstance(result.get("items"), list)
+        or result.get("incomplete_results")
+    ):
+        raise GitHubError(502, "GitHub repository search is temporarily incomplete.")
+    return [
+        dict(_repo_summary(r), owner=r["owner"]["login"], avatar=r["owner"]["avatar_url"])
+        for r in result["items"]
+    ]
 
 
+@cached(1800)
 def get_trending_users():
-    """Get trending users from GitHub search"""
-    cache_key = ("trending", "users")
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
+    result = _request(
+        "search/users",
+        params={
+            "q": "followers:>1000 type:user",
+            "sort": "followers",
+            "order": "desc",
+            "per_page": 6,
+        },
+    )
+    if (
+        not isinstance(result, dict)
+        or not isinstance(result.get("items"), list)
+        or result.get("incomplete_results")
+    ):
+        raise GitHubError(502, "GitHub user search is temporarily incomplete.")
+    return [
+        {"username": u["login"], "avatar": u["avatar_url"], "profile_url": u["html_url"]}
+        for u in result["items"]
+    ]
 
-    url = "https://api.github.com/search/users"
-    
-    # Search for users with most followers
-    params = {
-        "q": "followers:>1000",
-        "sort": "followers",
-        "order": "desc",
-        "per_page": 6
-    }
-    
-    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
-    
-    if response.status_code == 200:
-        users = response.json().get("items", [])
-        result = [
-            {
-                "username": user["login"],
-                "avatar": user["avatar_url"],
-                "profile_url": user["html_url"]
-            }
-            for user in users
-        ]
-        _cache_set(cache_key, result, TRENDING_CACHE_TTL_SECONDS)
-        return result
-    return []
 
-def get_repo_insights(username: str, repo_name: str):
-    """Get detailed insights about a repository"""
-    cache_key = ("repo", username.lower(), repo_name.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
+@cached()
+def _repo_insights(username, repo_name):
+    repo = _request(f"repos/{username}/{repo_name}")
+    _validate_repo(repo)
+    return dict(
+        _repo_summary(repo),
+        watchers=repo.get("subscribers_count", 0),
+        size=repo.get("size", 0),
+        license=(repo.get("license") or {}).get("name"),
+        created_at=repo.get("created_at"),
+        updated_at=repo.get("updated_at"),
+        default_branch=repo.get("default_branch"),
+        is_fork=repo.get("fork", False),
+        topics=repo.get("topics", []),
+    )
 
-    url = f"https://api.github.com/repos/{username}/{repo_name}"
-    
-    response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-    if response.status_code != 200:
-        return None
-    
-    repo = response.json()
-    
-    result = {
-        "name": repo["name"],
-        "description": repo["description"],
-        "url": repo["html_url"],
-        "stars": repo["stargazers_count"],
-        "forks": repo["forks_count"],
-        "watchers": repo["watchers_count"],
-        "open_issues": repo["open_issues_count"],
-        "language": repo["language"],
-        "created_at": repo["created_at"],
-        "updated_at": repo["updated_at"],
-        "size": repo["size"],
-        "default_branch": repo["default_branch"],
-        "is_fork": repo["fork"],
-        "topics": repo["topics"],
-        "license": repo["license"]["name"] if repo["license"] else None,
-        "has_wiki": repo["has_wiki"],
-        "has_issues": repo["has_issues"],
-    }
 
-    _cache_set(cache_key, result)
-    return result
+def get_repo_insights(username, repo_name):
+    username = validate_username(username)
+    if not REPOSITORY.fullmatch(repo_name) or repo_name in (".", ".."):
+        raise GitHubError(422, "Enter a valid repository name.")
+    return _repo_insights(username, repo_name.lower())
 
-def get_user_badges(username: str):
-    """Get user achievements/badges"""
-    username = username.strip()
-    cache_key = ("badges", username.lower())
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        return cached
 
-    user_data = get_user(username)
-    if not user_data or "error" in user_data:
-        return []
-    
+def get_user_badges(username):
+    user = get_user(username)
     repos = get_user_repositories(username)
-    if isinstance(repos, dict) and "error" in repos:
-        repos = []
-
     badges = []
-    
-    # Follower badges
-    followers = user_data.get("followers", 0)
-    if followers >= 10000:
-        badges.append({"name": "Legend", "icon": "🏆", "color": "gold", "desc": "10000+ followers"})
-    elif followers >= 1000:
-        badges.append({"name": "Popular", "icon": "⭐", "color": "blue", "desc": "1000+ followers"})
-    elif followers >= 100:
-        badges.append({"name": "Recognized", "icon": "👤", "color": "green", "desc": "100+ followers"})
-    
-    # Repository badges
-    if repos and not isinstance(repos, dict):
-        total_stars = sum(r.get("stargazers_count", 0) for r in repos)
-        
-        if total_stars >= 10000:
-            badges.append({"name": "Star Legend", "icon": "✨", "color": "gold", "desc": "10000+ stars"})
-        elif total_stars >= 1000:
-            badges.append({"name": "Star Collector", "icon": "⭐", "color": "blue", "desc": "1000+ stars"})
-        
-        if len(repos) >= 100:
-            badges.append({"name": "Prolific", "icon": "📦", "color": "purple", "desc": "100+ repos"})
-        elif len(repos) >= 50:
-            badges.append({"name": "Productive", "icon": "📦", "color": "blue", "desc": "50+ repos"})
-    
-    # Profile badges
-    if user_data.get("bio"):
-        badges.append({"name": "Bio Master", "icon": "📝", "color": "green", "desc": "Has a bio"})
-    
-    if user_data.get("company"):
-        badges.append({"name": "Professional", "icon": "💼", "color": "blue", "desc": "Works at a company"})
-    
-    if user_data.get("blog"):
-        badges.append({"name": "Blogger", "icon": "📚", "color": "green", "desc": "Has a blog"})
-
-    if user_data.get("location"):
-        badges.append({"name": "Explorer", "icon": "🗺️", "desc": "Location set"})
-
-     # Contribution badges
-    repos_with_desc = [r for r in repos if isinstance(repos, list) and r.get("description")]
-    if len(repos_with_desc) >= 10:
-        badges.append({"name": "Documentor", "icon": "📖", "desc": "10+ repos with description"})
-    
-    # Language badges
-    languages = calculate_language_frequency(repos)
-    if len(languages) >= 5:
-        badges.append({"name": "Polyglot", "icon": "🌍", "desc": "5+ languages used"})
-
-    _cache_set(cache_key, badges, CONTRIBUTIONS_CACHE_TTL_SECONDS)
+    for condition, name, icon, desc in [
+        (user.get("followers", 0) >= 100, "Community", "👥", "100+ followers"),
+        (
+            calculate_total_stars(repos) >= 100,
+            "Starred projects",
+            "⭐",
+            "100+ stars across public repositories",
+        ),
+        (
+            len([r for r in repos if not r.get("fork")]) >= 10,
+            "Project builder",
+            "📦",
+            "10+ non-fork public repositories",
+        ),
+        (
+            len(calculate_language_frequency([r for r in repos if not r.get("fork")])) >= 5,
+            "Language variety",
+            "🌍",
+            "5+ primary repository languages",
+        ),
+    ]:
+        if condition:
+            badges.append({"name": name, "icon": icon, "desc": desc})
     return badges
-
-
-# Test
-if __name__ == "__main__":
-    username = "torvalds"
-
-    data = get_user_analytics(username)
-
-    from pprint import pprint
-    pprint(data)

@@ -1,6 +1,9 @@
 "use client"
 
+import Image from "next/image"
+
 import { Building2, ExternalLink, Link as LinkIcon, MapPin, Users } from "lucide-react"
+import { languageDistribution, safeExternalUrl } from "@/lib/metrics"
 import type { GithubProfile } from "@/lib/types"
 
 interface ProfileSidebarProps {
@@ -10,15 +13,14 @@ interface ProfileSidebarProps {
 const languageColors = ["#3fb950", "#58a6ff", "#d29922", "#f85149", "#bc8cff", "#39c5cf", "#ff7b72"]
 
 export default function ProfileSidebar({ data }: ProfileSidebarProps) {
-  const languageData = Object.entries(data.languages || {})
-    .map(([name, value]) => ({ name, value: Number(value) || 0 }))
-    .sort((a, b) => b.value - a.value)
+  const languageData = languageDistribution(data.languages || {})
+  const blogUrl = safeExternalUrl(data.blog)
   const totalLanguageValue = languageData.reduce((sum, item) => sum + item.value, 0)
 
   return (
     <aside className="space-y-4 xl:sticky xl:top-24">
       <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
-        <img
+        <Image unoptimized width={112} height={112}
           src={data.avatar_url}
           alt={data.name || data.username}
           className="h-28 w-28 rounded-full border border-[#30363d] object-cover"
@@ -57,8 +59,8 @@ export default function ProfileSidebar({ data }: ProfileSidebarProps) {
               {data.location}
             </p>
           )}
-          {data.blog && (
-            <a href={data.blog} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 truncate text-[#58a6ff] hover:underline">
+          {blogUrl && (
+            <a href={blogUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 truncate text-[#58a6ff] hover:underline">
               <LinkIcon className="h-4 w-4 shrink-0" />
               {data.blog}
             </a>
@@ -67,11 +69,11 @@ export default function ProfileSidebar({ data }: ProfileSidebarProps) {
       </section>
 
       <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
-        <h2 className="text-sm font-semibold text-[#e6edf3]">Languages</h2>
+        <h2 className="text-sm font-semibold text-[#e6edf3]">Primary languages · original repositories</h2>
         {languageData.length > 0 ? (
           <div className="mt-4 space-y-3">
             <div className="flex h-2 overflow-hidden rounded-full bg-[#21262d]">
-              {languageData.slice(0, 7).map((item, index) => (
+              {languageData.map((item, index) => (
                 <span
                   key={item.name}
                   style={{
@@ -82,7 +84,7 @@ export default function ProfileSidebar({ data }: ProfileSidebarProps) {
               ))}
             </div>
             <div className="grid gap-2">
-              {languageData.slice(0, 7).map((item, index) => {
+              {languageData.map((item, index) => {
                 const percent = totalLanguageValue ? Math.round((item.value / totalLanguageValue) * 100) : 0
                 return (
                   <div key={item.name} className="flex items-center justify-between gap-3 text-sm">

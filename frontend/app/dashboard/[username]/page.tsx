@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, useMemo } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { ArrowLeft, GitBranch, GitFork, Loader2, Search, Star, Users } from "lucide-react"
@@ -15,6 +15,7 @@ import RepoCard from "@/components/ui/RepoCard"
 import RepoInsights from "@/components/ui/RepoInsights"
 import StatsCard from "@/components/ui/StatsCard"
 import { apiGet } from "@/lib/api"
+import { normalizeUsername } from "@/lib/metrics"
 import type { ContributionsResponse, GithubProfile, Repository } from "@/lib/types"
 
 export default function DashboardPage() {
@@ -24,8 +25,10 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [searchUsername, setSearchUsername] = useState("")
+  const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
   const [contributions, setContributions] = useState<ContributionsResponse | null>(null)
+  const [contributionError, setContributionError] = useState<string | null>(null)
   const [contributionsLoading, setContributionsLoading] = useState(true)
 
   useEffect(() => {
@@ -34,7 +37,7 @@ export default function DashboardPage() {
     async function fetchData() {
       try {
         if (!cancelled) setLoading(true)
-        const result = await apiGet<GithubProfile>(`/github_analytics/${params.username}`)
+        const result = await apiGet<GithubProfile>(`/github_analytics/${encodeURIComponent(normalizeUsername(params.username))}`)
         if (cancelled) return
         setData(result)
         setSearchUsername(result.username)
@@ -61,11 +64,11 @@ export default function DashboardPage() {
     async function fetchContributions() {
       try {
         if (!cancelled) setContributionsLoading(true)
-        const result = await apiGet<ContributionsResponse>(`/github/${params.username}/contributions`, 5 * 60_000)
-        if (!cancelled) setContributions(result)
+        const result = await apiGet<ContributionsResponse>(`/github/${encodeURIComponent(normalizeUsername(params.username))}/contributions`, 5 * 60_000)
+        if (!cancelled) { setContributions(result); setContributionError(null) }
       } catch (err) {
         if (!cancelled) {
-          console.error(err)
+          setContributionError(err instanceof Error ? err.message : "Contribution data unavailable")
           setContributions(null)
         }
       } finally {
@@ -81,15 +84,18 @@ export default function DashboardPage() {
   }, [params.username])
 
   const handleSearch = async () => {
-    const nextUsername = searchUsername.trim().replace(/^@/, "")
-    if (!nextUsername) return
+    if (searching) return
+    let nextUsername: string
+    try { nextUsername = normalizeUsername(searchUsername) }
+    catch (err) { setSearchError((err as Error).message); return }
 
+    setSearchError(null)
     setSearching(true)
     try {
       await apiGet(`/github/${nextUsername}`)
       router.push(`/dashboard/${nextUsername}`)
-    } catch {
-      setError("User not found or API is not reachable")
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Could not load user")
     } finally {
       setSearching(false)
     }
@@ -124,26 +130,7 @@ export default function DashboardPage() {
     )
   }
 
-  // const topLanguage = Object.keys(data.languages || {})[0] || "N/A"
-//   const topLanguage = React.useMemo(() => {
-//   if (!data.languages) return "N/A";
-
-//   return Object.entries(data.languages)
-//     .reduce((max, current) =>
-//       Number(current[1]) > Number(max[1]) ? current : max
-//     )[0];
-// }, [data.languages]);
-
-
-const topLanguage = (() => {
-  if (!data?.languages) return "N/A";
-  const entries = Object.entries(data.languages as Record<string, number>);
-  if (entries.length === 0) return "N/A";
-  return entries.reduce((max, current) =>
-    Number(current[1]) > Number(max[1]) ? current : max
-  )[0];
-})();
-
+  const topLanguage = data.top_language || "N/A"
 
   return (
     <div className="min-h-screen bg-[#0d1117] text-[#e6edf3]">
@@ -164,6 +151,8 @@ const topLanguage = (() => {
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b949e]" />
               <input
                 type="text"
+                disabled={searching}
+                aria-label="Search another GitHub username"
                 placeholder="Search another user"
                 value={searchUsername}
                 onChange={(event) => setSearchUsername(event.target.value)}
@@ -183,6 +172,7 @@ const topLanguage = (() => {
         </div>
       </header>
 
+      {searchError && <p role="alert" className="mx-auto max-w-7xl px-4 py-3 text-[#ff7b72]">{searchError}</p>}
       <main className="mx-auto grid max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:px-8 xl:grid-cols-[300px_1fr]">
         <ProfileSidebar data={data} />
 
@@ -203,15 +193,21 @@ const topLanguage = (() => {
             </div>
           </section>
 
+          <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5 text-sm text-[#8b949e]">
+            <h2 className="font-semibold text-[#e6edf3]">Data coverage &amp; methodology</h2>
+            <p className="mt-2">Analyzed {data.repositories_analyzed} public repositories: {data.original_repositories} originals, {data.forked_repositories} forks, and {data.archived_repositories} archived. {data.unclassified_repositories} originals have no primary language.</p>
+            <p className="mt-2">Assembled at {new Date(data.fetched_at).toISOString().replace("T", " ").slice(0, 19)} UTC from responses cached for up to five minutes.</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5">{data.metric_notes.map(note => <li key={note}>{note}</li>)}</ul>
+          </section>
           <Achievements badges={contributions?.badges || []} loading={contributionsLoading} />
-          <ContributionGraph data={contributions} loading={contributionsLoading} />
-          <RepoInsights username={data.username} repositories={data.top_repositories || []} />
+          <ContributionGraph data={contributions} loading={contributionsLoading} error={contributionError} />
+          <RepoInsights key={data.username} username={data.username} repositories={data.top_repositories || []} />
 
           <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold text-[#e6edf3]">Popular Repositories</h2>
-                <p className="mt-1 text-sm text-[#8b949e]">Ranked by stars and forks from the profile analytics endpoint.</p>
+                <p className="mt-1 text-sm text-[#8b949e]">Ranked by stars, with forks used to break ties.</p>
               </div>
             </div>
             <div className="grid gap-3">

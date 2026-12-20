@@ -1,0 +1,112 @@
+[
+  {
+    "id": 1,
+    "full_name": "sample/alpha",
+    "language": "Python",
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-01",
+    "stars": 100,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 1,
+    "full_name": "sample/alpha",
+    "language": "Python",
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-08",
+    "stars": 114,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 2,
+    "full_name": "sample/beta",
+    "language": "TypeScript",
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-01",
+    "stars": 1000,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 2,
+    "full_name": "sample/beta",
+    "language": "TypeScript",
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-08",
+    "stars": 1007,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 3,
+    "full_name": "sample/fork",
+    "language": "Python",
+    "is_fork": true,
+    "archived": false,
+    "collected_on": "2026-01-01",
+    "stars": 10,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 3,
+    "full_name": "sample/fork",
+    "language": "Python",
+    "is_fork": true,
+    "archived": false,
+    "collected_on": "2026-01-08",
+    "stars": 30,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 4,
+    "full_name": "sample/new",
+    "language": null,
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-01",
+    "stars": 0,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 4,
+    "full_name": "sample/new",
+    "language": null,
+    "is_fork": false,
+    "archived": false,
+    "collected_on": "2026-01-08",
+    "stars": 7,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 5,
+    "full_name": "sample/archived",
+    "language": "Java",
+    "is_fork": false,
+    "archived": true,
+    "collected_on": "2026-01-01",
+    "stars": 50,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  },
+  {
+    "id": 5,
+    "full_name": "sample/archived",
+    "language": "Java",
+    "is_fork": false,
+    "archived": true,
+    "collected_on": "2026-01-08",
+    "stars": 48,
+    "forks": 2,
+    "open_issues_and_prs": 3
+  }
+]

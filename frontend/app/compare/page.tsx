@@ -1,11 +1,12 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import Link from "next/link"
 import { ArrowLeft, GitBranch, GitCompare, GitFork, Loader2, Search, Star } from "lucide-react"
 import ProfileCard from "@/components/ui/ProfileCard"
 import StatsCard from "@/components/ui/StatsCard"
 import { apiGet } from "@/lib/api"
+import { normalizeUsername } from "@/lib/metrics"
 import type { GithubProfile } from "@/lib/types"
 
 export default function ComparePage() {
@@ -13,23 +14,26 @@ export default function ComparePage() {
   const [user2, setUser2] = useState<GithubProfile | null>(null)
   const [firstUsername, setFirstUsername] = useState("")
   const [secondUsername, setSecondUsername] = useState("")
-  const [loadingSlot, setLoadingSlot] = useState<"first" | "second" | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState({ first: false, second: false })
+  const requests = useRef({ first: 0, second: 0 })
+  const [errors, setErrors] = useState<{ first: string | null; second: string | null }>({ first: null, second: null })
 
   const handleSearch = async (username: string, setUser: (value: GithubProfile | null) => void, slot: "first" | "second") => {
-    const nextUsername = username.trim().replace(/^@/, "")
-    if (!nextUsername) return
-
-    setLoadingSlot(slot)
-    setError(null)
+    let nextUsername: string
+    try { nextUsername = normalizeUsername(username) }
+    catch (err) { setErrors(value => ({ ...value, [slot]: (err as Error).message })); return }
+    const request = ++requests.current[slot]
+    setLoading(value => ({ ...value, [slot]: true }))
+    setErrors(value => ({ ...value, [slot]: null }))
     try {
       const data = await apiGet<GithubProfile>(`/github_analytics/${nextUsername}`)
-      setUser(data)
+      if (requests.current[slot] === request) setUser(data)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Could not load user")
+      if (requests.current[slot] !== request) return
+      setErrors(value => ({ ...value, [slot]: err instanceof Error ? err.message : "Could not load user" }))
       setUser(null)
     } finally {
-      setLoadingSlot(null)
+      if (requests.current[slot] === request) setLoading(value => ({ ...value, [slot]: false }))
     }
   }
 
@@ -54,14 +58,15 @@ export default function ComparePage() {
           <p className="mt-3 text-[#8b949e]">Load two profiles to compare repositories, stars, forks, followers, and language focus.</p>
         </div>
 
-        {error && <div className="mb-6 rounded-lg border border-[#f85149]/30 bg-[#f85149]/10 p-4 text-sm text-[#ff7b72]">{error}</div>}
+
 
         <div className="grid gap-6 lg:grid-cols-2">
           <CompareSlot
             label="First user"
             value={firstUsername}
             setValue={setFirstUsername}
-            loading={loadingSlot === "first"}
+            error={errors.first}
+            loading={loading.first}
             onSearch={() => handleSearch(firstUsername, setUser1, "first")}
             user={user1}
           />
@@ -69,7 +74,8 @@ export default function ComparePage() {
             label="Second user"
             value={secondUsername}
             setValue={setSecondUsername}
-            loading={loadingSlot === "second"}
+            error={errors.second}
+            loading={loading.second}
             onSearch={() => handleSearch(secondUsername, setUser2, "second")}
             user={user2}
           />
@@ -81,6 +87,7 @@ export default function ComparePage() {
 
 function CompareSlot({
   label,
+  error,
   value,
   setValue,
   loading,
@@ -88,6 +95,7 @@ function CompareSlot({
   user,
 }: {
   label: string
+  error: string | null
   value: string
   setValue: (value: string) => void
   loading: boolean
@@ -96,12 +104,13 @@ function CompareSlot({
 }) {
   return (
     <section className="rounded-lg border border-[#30363d] bg-[#161b22] p-5">
-      <label className="text-sm font-medium text-[#8b949e]">{label}</label>
+      <label htmlFor={label.replaceAll(" ", "-")} className="text-sm font-medium text-[#8b949e]">{label}</label>
       <div className="mt-2 flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b949e]" />
           <input
             type="text"
+            id={label.replaceAll(" ", "-")}
             placeholder="GitHub username"
             value={value}
             onChange={(event) => setValue(event.target.value)}
@@ -119,6 +128,7 @@ function CompareSlot({
         </button>
       </div>
 
+      {error && <p role="alert" className="mt-3 text-sm text-[#ff7b72]">{error}</p>}
       {user ? (
         <div className="mt-5 space-y-4">
           <ProfileCard
@@ -134,7 +144,7 @@ function CompareSlot({
             <StatsCard title="Repositories" value={user.public_repos} icon={GitBranch} />
             <StatsCard title="Stars" value={user.total_stars ?? 0} icon={Star} />
             <StatsCard title="Forks" value={user.total_forks ?? 0} icon={GitFork} />
-            <StatsCard title="Top language" value={Object.keys(user.languages || {})[0] || "N/A"} />
+            <StatsCard title="Top language" value={user.top_language || "N/A"} />
           </div>
         </div>
       ) : (

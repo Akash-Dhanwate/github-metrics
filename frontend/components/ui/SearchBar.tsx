@@ -1,36 +1,23 @@
 "use client"
 
-import { useState , useEffect } from "react"
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { ArrowRight, Loader2, Search, XCircle } from "lucide-react"
 import { apiGet } from "@/lib/api"
+import { normalizeUsername } from "@/lib/metrics"
+import { useSearchHistory } from "@/hooks/useSearchHistory"
 
 export default function SearchBar() {
   const [username, setUsername] = useState("")
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // 
-  const [history, setHistory] = useState<string[]>([])
-  useEffect(() => {
-  const saved = localStorage.getItem("searchHistory")
-
-  if (saved) {
-    try {
-      setHistory(JSON.parse(saved))
-    } catch {
-      setHistory([])
-    }
-  }
-}, [])
+  const { history, remember } = useSearchHistory()
   const router = useRouter()
 
   const handleSearch = async (value = username) => {
-    const nextUsername = value.trim().replace(/^@/, "")
-
-    if (!nextUsername) {
-      setError("Enter a GitHub username")
-      return
-    }
+    let nextUsername: string
+    try { nextUsername = normalizeUsername(value) }
+    catch (err) { setError((err as Error).message); return }
 
     setSearching(true)
     setError(null)
@@ -38,14 +25,12 @@ export default function SearchBar() {
     try {
       await apiGet(`/github/${nextUsername}`)
 
-      const newHistory = [nextUsername, ...history.filter((user) => user !== nextUsername)].slice(0, 5)
-      setHistory(newHistory)
-      localStorage.setItem("searchHistory", JSON.stringify(newHistory))
+      remember(nextUsername)
 
       router.push(`/dashboard/${nextUsername}`)
       setUsername("")
-    } catch {
-      setError("API is not reachable")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load profile")
     } finally {
       setSearching(false)
     }
@@ -58,6 +43,7 @@ export default function SearchBar() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8b949e]" />
           <input
             type="text"
+            aria-label="GitHub username"
             placeholder="Search GitHub username"
             value={username}
             onChange={(event) => {
@@ -92,6 +78,7 @@ export default function SearchBar() {
           {history.map((user) => (
             <button
               key={user}
+              disabled={searching}
               onClick={() => handleSearch(user)}
               className="rounded-full border border-[#30363d] bg-[#0d1117] px-3 py-1 text-xs text-[#8b949e] transition hover:border-[#8b949e] hover:text-[#e6edf3]"
             >
